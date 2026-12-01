@@ -15,5 +15,5 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "moto>=5.2.5",
+    "moto[cognitoidp]>=5.2.5",
 ]

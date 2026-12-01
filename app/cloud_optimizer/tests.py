@@ -1,5 +1,6 @@
 import os
 import time
+from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
@@ -8,11 +9,11 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.test import Client, SimpleTestCase
 from moto import mock_aws
+from botocore.exceptions import ClientError
 
 from . import oidc, users
 from .testutils import sign_in
 
-ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_test"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
@@ -20,11 +21,18 @@ KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 class AuthTests(SimpleTestCase):
     def setUp(self):
         os.environ.update(
-            DYNAMODB_TABLE_NAME="test", AWS_REGION="us-east-1",
+            DYNAMODB_TABLE_NAME="test", AWS_REGION="us-east-1", AWS_ACCOUNT_ID="123456789012",
             COGNITO_DOMAIN="https://login.example.com", COGNITO_USER_POOL_ID="us-east-1_test",
             COGNITO_CLIENT_ID="client123", COGNITO_CLIENT_SECRET="secret",
         )
         os.environ.pop("DYNAMODB_ENDPOINT_URL", None)
+        self.cognito = boto3.client("cognito-idp", region_name="us-east-1")
+        self.pool = self.cognito.create_user_pool(PoolName="auth-test")["UserPool"]["Id"]
+        os.environ["COGNITO_USER_POOL_ID"] = self.pool
+        self.issuer = f"https://cognito-idp.us-east-1.amazonaws.com/{self.pool}"
+        self.cognito.admin_create_user(UserPoolId=self.pool, Username="abc-123", MessageAction="SUPPRESS")
+        self.cognito.admin_set_user_password(UserPoolId=self.pool, Username="abc-123",
+                                             Password="Test-password1!", Permanent=True)
         boto3.client("dynamodb", region_name="us-east-1").create_table(
             TableName="test",
             KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
@@ -35,7 +43,7 @@ class AuthTests(SimpleTestCase):
 
     def token(self, **changes):
         claims = {"sub": "abc-123", "email": "Duy@Team.com", "token_use": "id", "aud": "client123",
-                  "iss": ISSUER, "iat": int(time.time()), "exp": int(time.time()) + 300}
+                  "iss": self.issuer, "iat": int(time.time()), "exp": int(time.time()) + 300}
         claims.update(changes)
         return jwt.encode(claims, KEY, algorithm="RS256")
 
@@ -86,7 +94,7 @@ class AuthTests(SimpleTestCase):
         other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         start = self.client.get("/auth/start/")
         query = parse_qs(urlparse(start["Location"]).query)
-        token = jwt.encode({"sub": "x", "email": "x@x.com", "token_use": "id", "aud": "client123", "iss": ISSUER,
+        token = jwt.encode({"sub": "x", "email": "x@x.com", "token_use": "id", "aud": "client123", "iss": self.issuer,
                             "iat": int(time.time()), "exp": int(time.time()) + 300, "nonce": query["nonce"][0]},
                            other, algorithm="RS256")
         with mock.patch.object(oidc, "exchange_code", return_value=token), \
@@ -121,3 +129,48 @@ class AuthTests(SimpleTestCase):
         sign_in(client)
         self.assertEqual(client.post("/logout/").status_code, 403)
         self.assertEqual(client.post("/api/ec2/i-0123456789abcdef0/stop/", {"confirm": "yes"}).status_code, 403)
+
+    def test_cognito_disable_revokes_existing_cookie_and_actions(self):
+        self.sign_in_via_cognito()
+        cookie = self.client.cookies["sessionid"].value
+        self.cognito.admin_disable_user(UserPoolId=self.pool, Username="abc-123")
+        with mock.patch("cloud_optimizer.actions.submit_action") as submit:
+            response = self.client.post("/api/ec2/i-0123456789abcdef0/stop/",
+                                        {"confirm": "yes", "request_id": "disabled-user-test"})
+            self.assertEqual(response.status_code, 401)
+            submit.assert_not_called()
+        self.cognito.admin_enable_user(UserPoolId=self.pool, Username="abc-123")
+        # Moto doesn't advance this field on enable/disable; model Cognito's updated profile.
+        profile = self.cognito.admin_get_user(UserPoolId=self.pool, Username="abc-123")
+        profile["UserLastModifiedDate"] = datetime.now(timezone.utc)
+        with mock.patch("cloud_optimizer.auth.boto3.client") as factory:
+            factory.return_value.admin_get_user.return_value = profile
+            self.client.cookies["sessionid"] = cookie
+            self.assertEqual(self.client.get("/api/resources/").status_code, 401)
+            self.assertRedirects(self.sign_in_via_cognito(), "/", fetch_redirect_response=False)
+            self.assertEqual(self.client.get("/api/resources/").status_code, 200)
+
+    def test_deleted_and_reset_users_are_denied(self):
+        for state in ("reset", "deleted"):
+            with self.subTest(state=state):
+                self.sign_in_via_cognito()
+                if state == "reset":
+                    self.cognito.admin_set_user_password(UserPoolId=self.pool, Username="abc-123",
+                                                         Password="Temporary-password1!", Permanent=False)
+                else:
+                    self.cognito.admin_delete_user(UserPoolId=self.pool, Username="abc-123")
+                self.assertEqual(self.client.get("/api/resources/").status_code, 401)
+
+    def test_cognito_lookup_failure_and_legacy_sessions_fail_closed(self):
+        self.sign_in_via_cognito()
+        error = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "private diagnostic"}}, "AdminGetUser")
+        with mock.patch("cloud_optimizer.auth.boto3.client") as factory:
+            factory.return_value.admin_get_user.side_effect = error
+            factory.return_value.exceptions.UserNotFoundException = type("MissingUser", (Exception,), {})
+            self.assertEqual(self.client.get("/api/resources/").status_code, 401)
+        self.sign_in_via_cognito()
+        session = self.client.session
+        del session["signed_in_at"]
+        session.save()
+        self.client.cookies["sessionid"] = session.session_key
+        self.assertEqual(self.client.get("/api/resources/").status_code, 401)

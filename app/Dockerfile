@@ -12,7 +12,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN DJANGO_SECRET_KEY=build uv run --no-sync python manage.py collectstatic --noinput
 
-RUN useradd --no-create-home app
+RUN useradd --create-home app
 USER app
 
 EXPOSE 8000

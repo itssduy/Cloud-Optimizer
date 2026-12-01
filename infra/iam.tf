@@ -113,6 +113,12 @@ data "aws_iam_policy_document" "app_task" {
     data.aws_iam_policy_document.ec2_start_stop.json,
     data.aws_iam_policy_document.dynamodb_rw.json,
   ]
+
+  # Check that an existing app session still belongs to an enabled Cognito user.
+  statement {
+    actions   = ["cognito-idp:AdminGetUser"]
+    resources = [aws_cognito_user_pool.main.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "app_task" {

@@ -41,6 +41,10 @@ aws cognito-idp admin-disable-user --user-pool-id $POOL --username someone@compa
 
 Anyone who can sign in can use everything, including stopping instances and applying S3 rules.
 
+The app checks Cognito on each signed-in request. Disabling or deleting a user blocks their existing app sessions as well as new sign-ins. A password reset or re-enabling an account requires a fresh sign-in. If the app cannot check Cognito, it denies access. After upgrading from an older version, existing sessions must sign in again.
+
+For a forgotten password, use **Forgot your password?** on Cognito's sign-in page. The user must have a verified email address to receive the recovery code. An administrator can also issue a new temporary password with `aws cognito-idp admin-set-user-password --user-pool-id <pool-id> --username <email> --password <temporary-password> --no-permanent`; the user must change it at their next sign-in. Keep passwords out of Git, screenshots, and shared terminal history.
+
 ## Scans
 
 The audit Lambda runs every day at 06:00 UTC. It scans EC2, S3, EBS, RDS, Lambda, and load balancers in the deployment region, pulls the last 30 days of spending from Cost Explorer, and checks for spending spikes. It never changes resources by itself.
@@ -103,7 +107,7 @@ Then point the app and Lambda at the restored table (change the table name in Te
 
 ## Permissions
 
-- The app can read/write its own DynamoDB table, describe/start/stop EC2 instances, and read/update S3 lifecycle rules.
+- The app can read/write its own DynamoDB table, describe/start/stop EC2 instances, read/update S3 lifecycle rules, and check account status in its own Cognito user pool.
 - The audit Lambda is read-only on EC2, EBS, RDS, Lambda, load balancers, CloudWatch, S3, and Cost Explorer, plus its own table.
 - Both are limited to the account they're deployed in.
 
