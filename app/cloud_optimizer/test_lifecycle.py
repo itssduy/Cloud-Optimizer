@@ -188,6 +188,16 @@ class LifecycleTests(SimpleTestCase):
         self.assertContains(review, "S3 already has a rule with this ID")
         self.assertNotContains(review, "Confirm and apply rule")
 
+    def test_prefix_scoped_tiering_review_shows_the_object_size(self):
+        rule = {"ID": "scoped-tiering", "Status": "Enabled",
+                "Filter": {"And": {"Prefix": "validation/", "ObjectSizeGreaterThan": 131072}},
+                "Transitions": [{"Days": 0, "StorageClass": "INTELLIGENT_TIERING"}]}
+        self.add_finding("finding_s3_tiering", recommendation={"action": "s3_apply_lifecycle", "proposed_rule": rule})
+        review = self.client.get(f"/s3/{BUCKET}/", {"review": "s3_tiering_candidate"})
+        self.assertContains(review, "Larger than 131072 bytes")
+        self.assertContains(review, "validation/")
+        self.assertContains(review, "monitoring can incur charges")
+
     def test_bucket_review_rejects_concurrent_and_stale_changes(self):
         url = f"/s3/{BUCKET}/"
         review = self.client.get(url, {"review": "s3_tiering_candidate"})

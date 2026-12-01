@@ -125,6 +125,8 @@ def review_rule(request, context, rule):
     else:
         context["proposal"] = proposal
         context["rule_json"] = json.dumps(proposal["proposed_rule"], indent=2)
+        filters = proposal["proposed_rule"].get("Filter") or {}
+        context["min_object_bytes"] = (filters.get("And") or filters).get("ObjectSizeGreaterThan")
         if not proposal["already_applied"]:
             approval = {"scope": review_scope(context), "rule": rule,
                         "proposal_hash": proposal["proposal_hash"], "request_id": str(uuid.uuid4())}

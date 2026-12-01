@@ -41,6 +41,10 @@ aws cognito-idp admin-disable-user --user-pool-id $POOL --username someone@compa
 
 Anyone who can sign in can use everything, including stopping instances and applying S3 rules.
 
+The app checks Cognito on each signed-in request. Disabling or deleting a user blocks their existing app sessions as well as new sign-ins. A password reset or re-enabling an account requires a fresh sign-in. If the app cannot check Cognito, it denies access. After upgrading from an older version, existing sessions must sign in again.
+
+For a forgotten password, use **Forgot your password?** on Cognito's sign-in page. The user must have a verified email address to receive the recovery code. For administrator-assisted recovery, put `UserPoolId`, `Username`, `Password` and `Permanent: false` in a private JSON file and pass it to `aws cognito-idp admin-set-user-password --cli-input-json file://<private-reset-file>`. The user must change that temporary password at their next sign-in. Keep the file outside Git, restrict it to the administrator, and remove it after use; do not put passwords in shell history or screenshots.
+
 ## Scans
 
 The audit Lambda runs every day at 06:00 UTC. It scans EC2, S3, EBS, RDS, Lambda, and load balancers in the deployment region, pulls the last 30 days of spending from Cost Explorer, and checks for spending spikes. It never changes resources by itself.
@@ -82,6 +86,23 @@ terraform output -raw aws_region
 
 Keep the scan ID, running image tag, action outcomes and reporting dates with the deployment evidence. [Deployment acceptance issue](https://github.com/itssduy/Cloud-Optimizer/issues/30)
 
+### Reproduce the remaining acceptance cases
+
+Run the automated cases from the repository root with the app's development dependencies installed:
+
+```bash
+DJANGO_SECRET_KEY=test python app/manage.py test cloud_optimizer
+PYTHONPATH=lambda:lambda/audit python -m unittest discover -s lambda/tests
+```
+
+The automated suites use Moto and controlled inputs. They cover signed-out/disabled access, token and CSRF rejection, failed/partial/stale scans, missing metrics/history, spending spikes, stale/repeated actions and scoped S3 rules. They do not replace the live deployment and AWS read-back checks above.
+
+For a live permission failure, use a disposable bucket and temporarily deny the app role `s3:PutLifecycleConfiguration` on that bucket. Confirm that the reviewed request records an access denial and preserves existing rules, then remove the temporary deny. Use a bucket in another region to check that the app rejects it. Disable a disposable Cognito user after signing in: reads and actions must return 401, and enabling the account again must require a fresh sign-in. Repeat with an administrator-issued temporary password to check recovery and old-session rejection.
+
+Do not create unnecessary AWS spend to force an anomaly or a large S3 candidate. A clearly labeled controlled example can exercise the anomaly display and tiering rule workflow. Keep simulated billing outside the real deployment's cost records. For a tiering workflow fixture, use only disposable objects above S3's size threshold, a reviewed prefix/size filter, and an explicit description that this is a test proposal rather than a naturally detected CloudWatch finding. Check the real S3 configuration, preserved rules, encryption and public-access settings afterward. The normal scanner still requires its full storage evidence and configured thresholds.
+
+Record which cases used real AWS evidence and which used controlled inputs. Saving a lifecycle rule is not proof of completed transitions or achieved savings. Delete disposable cloud resources and source fixtures when finished, restore the daily schedule, and retain the actual request history and private verification results.
+
 ### Compare one billing period
 
 1. In Cost Explorer, choose seven complete UTC billing days within the last 30 days. Select the deployment's linked account, **Daily** granularity, **Unblended cost**, and **Service** grouping. Use all charge types for that account. Export the report as CSV. [AWS CSV export instructions](https://docs.aws.amazon.com/cost-management/latest/userguide/ce-download-csv.html)
@@ -103,7 +124,7 @@ Then point the app and Lambda at the restored table (change the table name in Te
 
 ## Permissions
 
-- The app can read/write its own DynamoDB table, describe/start/stop EC2 instances, and read/update S3 lifecycle rules.
+- The app can read/write its own DynamoDB table, describe/start/stop EC2 instances, read/update S3 lifecycle rules, and check account status in its own Cognito user pool.
 - The audit Lambda is read-only on EC2, EBS, RDS, Lambda, load balancers, CloudWatch, S3, and Cost Explorer, plus its own table.
 - Both are limited to the account they're deployed in.
 
