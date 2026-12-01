@@ -43,7 +43,7 @@ Anyone who can sign in can use everything, including stopping instances and appl
 
 The app checks Cognito on each signed-in request. Disabling or deleting a user blocks their existing app sessions as well as new sign-ins. A password reset or re-enabling an account requires a fresh sign-in. If the app cannot check Cognito, it denies access. After upgrading from an older version, existing sessions must sign in again.
 
-For a forgotten password, use **Forgot your password?** on Cognito's sign-in page. The user must have a verified email address to receive the recovery code. An administrator can also issue a new temporary password with `aws cognito-idp admin-set-user-password --user-pool-id <pool-id> --username <email> --password <temporary-password> --no-permanent`; the user must change it at their next sign-in. Keep passwords out of Git, screenshots, and shared terminal history.
+For a forgotten password, use **Forgot your password?** on Cognito's sign-in page. The user must have a verified email address to receive the recovery code. For administrator-assisted recovery, put `UserPoolId`, `Username`, `Password` and `Permanent: false` in a private JSON file and pass it to `aws cognito-idp admin-set-user-password --cli-input-json file://<private-reset-file>`. The user must change that temporary password at their next sign-in. Keep the file outside Git, restrict it to the administrator, and remove it after use; do not put passwords in shell history or screenshots.
 
 ## Scans
 
@@ -85,6 +85,23 @@ terraform output -raw aws_region
 4. Check the filters and request details using the keyboard and a narrow browser. Sign out and verify that opening Activity prompts for sign-in.
 
 Keep the scan ID, running image tag, action outcomes and reporting dates with the deployment evidence. [Deployment acceptance issue](https://github.com/itssduy/Cloud-Optimizer/issues/30)
+
+### Reproduce the remaining acceptance cases
+
+Run the automated cases from the repository root with the app's development dependencies installed:
+
+```bash
+DJANGO_SECRET_KEY=test python app/manage.py test cloud_optimizer
+PYTHONPATH=lambda:lambda/audit python -m unittest discover -s lambda/tests
+```
+
+The automated suites use Moto and controlled inputs. They cover signed-out/disabled access, token and CSRF rejection, failed/partial/stale scans, missing metrics/history, spending spikes, stale/repeated actions and scoped S3 rules. They do not replace the live deployment and AWS read-back checks above.
+
+For a live permission failure, use a disposable bucket and temporarily deny the app role `s3:PutLifecycleConfiguration` on that bucket. Confirm that the reviewed request records an access denial and preserves existing rules, then remove the temporary deny. Use a bucket in another region to check that the app rejects it. Disable a disposable Cognito user after signing in: reads and actions must return 401, and enabling the account again must require a fresh sign-in. Repeat with an administrator-issued temporary password to check recovery and old-session rejection.
+
+Do not create unnecessary AWS spend to force an anomaly or a large S3 candidate. A clearly labeled controlled example can exercise the anomaly display and tiering rule workflow. Keep simulated billing outside the real deployment's cost records. For a tiering workflow fixture, use only disposable objects above S3's size threshold, a reviewed prefix/size filter, and an explicit description that this is a test proposal rather than a naturally detected CloudWatch finding. Check the real S3 configuration, preserved rules, encryption and public-access settings afterward. The normal scanner still requires its full storage evidence and configured thresholds.
+
+Record which cases used real AWS evidence and which used controlled inputs. Saving a lifecycle rule is not proof of completed transitions or achieved savings. Delete disposable cloud resources and source fixtures when finished, restore the daily schedule, and retain the actual request history and private verification results.
 
 ### Compare one billing period
 
