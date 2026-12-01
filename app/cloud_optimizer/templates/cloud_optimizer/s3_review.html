@@ -47,7 +47,7 @@
                     <div><dt class="label">Eligible uploads</dt><dd>Incomplete multipart uploads</dd></div>
                     <div><dt class="label">Days after initiation</dt><dd>{{ proposal.proposed_rule.AbortIncompleteMultipartUpload.DaysAfterInitiation }}</dd></div>
                 {% elif finding.rule == "s3_tiering_candidate" %}
-                    <div><dt class="label">Eligible objects</dt><dd>Larger than {{ proposal.proposed_rule.Filter.ObjectSizeGreaterThan }} bytes</dd></div>
+                    <div><dt class="label">Eligible objects</dt><dd>{% if min_object_bytes != None %}Larger than {{ min_object_bytes }} bytes{% else %}Size limit not specified{% endif %}</dd></div>
                     <div><dt class="label">Days after object creation</dt><dd>{{ proposal.proposed_rule.Transitions.0.Days }}</dd></div>
                 {% endif %}
             </dl>
